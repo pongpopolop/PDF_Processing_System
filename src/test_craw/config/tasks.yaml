@@ -1,0 +1,66 @@
+preprocess_task:
+  agent: preprocessor
+  description: >
+    1) พยายามโหลดกระบวนการ (procedure) ที่บันทึกไว้: เรียก `procedure_store` action=load key={{procedure_key}}.
+    2) ถ้าไม่พบ: สร้าง procedure ใหม่ (ขั้นตอน + prompt สำหรับภาพ/กราฟที่เหมาะกับเอกสาร) แล้วบันทึกด้วย
+       `procedure_store` action=save key={{procedure_key}} content=<เนื้อหากระบวนการที่ออกแบบ>.
+    3) ใช้ procedure ที่ได้ในการเรียก `marker_convert_pdf` โดยส่ง `pdf_path={{pdf_path}}`,
+       `include_image_links=true`, และถ้าต้องใช้ LLM ให้ตั้ง `use_llm=true` พร้อม `image_prompt` ที่สกัดจาก procedure.
+    4) แปลง PDF เป็น Markdown และคืนทั้งข้อความและพาธรูปภาพที่ได้
+  expected_output: >
+    A JSON object containing:
+    - markdown: string with markdown text
+    - images: list of image paths
+
+verification_task:
+  agent: verifier
+  description: >
+    Review the extracted Markdown and compare with original PDF to ensure correctness and completeness.
+    
+    STEPS:
+    1) Use `content_verifier` tool with:
+       - pdf_path: {{pdf_path}}
+       - extracted_markdown: {{markdown_content}}
+       - page_numbers: {{pages_processed}}
+       - check_completeness: true
+       - check_accuracy: true
+       - check_structure: true
+       - check_tables: true
+    
+    2) The tool will return a JSON with:
+       - status: PASS/FAIL/NEEDS_REVIEW
+       - confidence_score: 0.0-1.0
+       - completeness_score, accuracy_score, structure_score, table_chart_score
+       - issues: list of problems found
+       - detailed_report: comprehensive analysis
+    
+    3) Analyze the results:
+       - If status is PASS and confidence_score >= {{verification_threshold}}: Report PASS
+       - If status is NEEDS_REVIEW: Include specific recommendations
+       - If status is FAIL: List all issues and suggest reprocessing strategy
+    
+    4) Optionally store verification insights into vector memory using `vector_memory` 
+       action=upsert, collection="agent_memory", text=<summary>, metadata={{"stage":"verification"}}
+  
+  expected_output: >
+    A verification report with:
+    - Clear PASS or FAIL status
+    - SCORE: <confidence_score>
+    - Breakdown of subscores (completeness, accuracy, structure, tables)
+    - List of issues found (if any)
+    - Recommendations for next steps
+
+supervisor_task:
+  agent: supervisor
+  description: >
+    Monitor the entire pipeline of PDF → Markdown → Verification → Refinement → Embedding.
+    Use the verification score and PASS/FAIL to decide next steps:
+    - If PASS (score >= {{verification_threshold}}): proceed.
+    - If FAIL and retries < {{max_retries}}: allow the agent to refine (update procedure).
+      Save the updated procedure via `procedure_store` (save_new_version) and rerun preprocessor.
+    - If FAIL and retries reached: rollback to a previous stable version via `procedure_store` (rollback_to)
+      or escalate to human reviewer.
+    Optionally read a few nearest neighbor memories from vector memory using `vector_memory` action=query
+    with collection="agent_memory" to guide decisions.
+  expected_output: >
+    A summary log of the pipeline decisions taken and the final outcome.
